@@ -19,6 +19,7 @@ let scanLocked = false;
 let scanReleaseTimer = null;
 let toastTimer = null;
 let audioCtx = null;
+let audioMaster = null;
 
 function loadShipments() {
   try {
@@ -73,6 +74,7 @@ function render() {
   app.innerHTML = `<main class="shell">
     <header class="topbar"><div class="brand-mark">▱</div><div><div class="eyebrow">CONTRÔLE AVANT EXPÉDITION</div><h1>Full Scan DSP</h1></div><span class="local-pill"><i></i> Hors ligne</span></header>
     <section class="intro"><p class="section-kicker">TRAÇABILITÉ DES COLIS</p><h2>Mes full scans</h2><p class="subtext">Chaque colis scanné est rattaché à son gaylord et à son Consolidation No.</p></section>
+    <section class="quick-guide"><strong>En 3 étapes</strong><span><b>1</b> Crée l’expédition</span><span><b>2</b> Ajoute un gaylord</span><span><b>3</b> Scanne chaque colis</span></section>
     ${active ? `<section class="resume-card"><div><p class="section-kicker">EXPÉDITION EN COURS</p><strong>${esc(active.title)}</strong><small>${totals(active).scans} lectures · commencée le ${fmtDate(active.startedAt)}</small></div><button class="primary-button" id="resume-shipment">Reprendre</button></section>` : ''}
     <button class="primary-button new-fullscan" id="new-shipment" ${active?'disabled':''}><span>＋</span>Nouveau full scan</button>
     ${completed.length ? `<section class="archive"><div class="archive-head"><h3>Historique des expéditions</h3><span>${completed.length}</span></div>${completed.map((s, idx)=>shipmentCard(s,idx)).join('')}</section>` : `<section class="empty"><div class="empty-icon">▱</div><h3>Aucun full scan terminé</h3><p>Crée une expédition pour commencer à compter les colis.</p></section>`}
@@ -102,8 +104,8 @@ function renderActive(s) {
   const activeGaylord = s.gaylords.find(g=>g.id===activeGaylordId);
   app.innerHTML = `<main class="shell active-shell">
     <header class="topbar"><button class="back-button" id="home-back" aria-label="Accueil">‹</button><div><div class="eyebrow">FULL SCAN EN COURS</div><h1>${esc(s.title)}</h1></div><span class="live-pill"><i></i> En cours</span></header>
-    <section class="scan-count-card"><div><span class="section-kicker">COLIS SCANNÉS</span><strong>${t.scans}</strong><small>${t.unique} numéro${t.unique===1?'':'s'} unique${t.unique===1?'':'s'}${t.duplicates?` · ${t.duplicates} doublon${t.duplicates===1?'':'s'} confirmé${t.duplicates===1?'':'s'}`:''}</small></div><div class="scan-count-icon">▥</div></section>
-    ${activeGaylord ? `<section class="current-gaylord"><div><span class="section-kicker">GAYLORD ACTIF</span><h2>${esc(activeGaylord.consolidationNo)}</h2><p>${activeGaylord.parcels.length} lecture${activeGaylord.parcels.length===1?'':'s'} · ${new Set(activeGaylord.parcels.map(p=>p.code)).size} colis uniques</p></div><button class="outline-button" id="scan-parcel">⌗ Scanner un colis</button></section>
+    <section class="scan-count-card"><div><span class="section-kicker">LECTURES TOTALES</span><strong>${t.scans}</strong><small>${t.unique} numéro${t.unique===1?'':'s'} unique${t.unique===1?'':'s'}${t.duplicates?` · ${t.duplicates} doublon${t.duplicates===1?'':'s'} confirmé${t.duplicates===1?'':'s'}`:''}</small></div><div class="scan-count-icon">▥</div></section>
+    ${activeGaylord ? `<section class="current-gaylord"><div><span class="section-kicker">GAYLORD ACTIF</span><h2>${esc(activeGaylord.consolidationNo)}</h2><p>${activeGaylord.parcels.length} lecture${activeGaylord.parcels.length===1?'':'s'} · ${new Set(activeGaylord.parcels.map(p=>p.code)).size} colis uniques</p></div><button class="outline-button" id="scan-parcel">⌗ Scanner un colis</button><small class="current-hint">Les prochains colis seront affectés à ce gaylord.</small></section>
     <label class="manual-entry"><span>Ajouter un numéro manuellement</span><div><input id="parcel-manual" placeholder="Numéro de colis" autocomplete="off"><button id="parcel-add">Ajouter</button></div></label>
     <section class="live-parcels"><div class="list-heading"><h3>Colis de ce gaylord</h3><span>${activeGaylord.parcels.length}</span></div>${activeGaylord.parcels.length?`<ol>${[...activeGaylord.parcels].reverse().map(p=>`<li><div><strong>${esc(p.code)}</strong><small>${fmtDate(p.date,true)}</small></div>${p.duplicate?'<b class="duplicate-tag">DOUBLON</b>':''}</li>`).join('')}</ol>`:`<div class="empty-mini">Scanne le premier colis de ce gaylord.</div>`}</section>
     <div class="gaylord-controls"><button class="secondary-button" id="finish-gaylord">Terminer ce gaylord</button><button class="text-button" id="add-next-gaylord">＋ Ajouter un autre gaylord</button></div>` : `<section class="empty-current"><div class="empty-icon">▱</div><h2>Aucun gaylord ouvert</h2><p>Ajoute un gaylord et son Consolidation No. avant de scanner les colis.</p><button class="primary-button" id="add-first-gaylord">＋ Ajouter un gaylord</button></section>`}
@@ -166,30 +168,62 @@ function addParcel(s,g,raw) {
   const duplicate=allParcels(s).some(p=>p.code.toLocaleLowerCase()===code.toLocaleLowerCase());
   let acceptedDuplicate=false;
   if(duplicate){
-    acceptedDuplicate=confirm(`Le numéro ${code} a déjà été scanné dans ce full scan.\n\nAnnuler = ne pas l’ajouter.\nOK = enregistrer cette lecture comme doublon confirmé et l’inclure au total des lectures.`);
-    if(!acceptedDuplicate){playError();showToast('Doublon ignoré ; total inchangé.','warning');return;}
+    playError();
+    acceptedDuplicate=confirm(`DOUBLON DÉTECTÉ\n\n${code} a déjà été scanné dans ce full scan.\n\nAnnuler : ne pas l’ajouter.\nOK : ajouter cette lecture comme doublon confirmé et l’inclure au total des lectures.`);
+    if(!acceptedDuplicate){showToast('Doublon ignoré · total inchangé.','warning');return;}
   }
   const p={id:newId(),code,date:new Date().toISOString(),duplicate:acceptedDuplicate};
-  g.parcels.push(p);save();playSuccess();render();
-  showToast(acceptedDuplicate?'Lecture ajoutée comme doublon confirmé.':'Colis ajouté au gaylord.');
+  g.parcels.push(p);save();
+  if(!acceptedDuplicate)playSuccess();
+  render();
+  showToast(acceptedDuplicate?'Doublon confirmé · lecture ajoutée au total.':'Colis ajouté au gaylord.');
 }
 
-function playTone(freq, endFreq, offset=0) {
-  try{
-    const C=window.AudioContext||window.webkitAudioContext;if(!C)return;
-    audioCtx ||= new C();if(audioCtx.state==='suspended')audioCtx.resume();
-    const start=audioCtx.currentTime+offset,osc=audioCtx.createOscillator(),gain=audioCtx.createGain();
-    osc.type='square';osc.frequency.setValueAtTime(freq,start);osc.frequency.linearRampToValueAtTime(endFreq,start+.14);
-    gain.gain.setValueAtTime(.0001,start);gain.gain.exponentialRampToValueAtTime(.58,start+.008);gain.gain.exponentialRampToValueAtTime(.0001,start+.15);
-    osc.connect(gain);gain.connect(audioCtx.destination);osc.start(start);osc.stop(start+.17);
+function unlockAudio() {
+  try {
+    const C=window.AudioContext||window.webkitAudioContext;
+    if(!C)return;
+    audioCtx ||= new C();
+    if(!audioMaster){
+      audioMaster=audioCtx.createDynamicsCompressor();
+      audioMaster.threshold.value=-12;
+      audioMaster.knee.value=18;
+      audioMaster.ratio.value=8;
+      audioMaster.attack.value=.003;
+      audioMaster.release.value=.18;
+      audioMaster.connect(audioCtx.destination);
+    }
+    if(audioCtx.state==='suspended')audioCtx.resume();
+    const osc=audioCtx.createOscillator(),gain=audioCtx.createGain();
+    gain.gain.value=.00001;osc.connect(gain);gain.connect(audioMaster);osc.start();osc.stop(audioCtx.currentTime+.025);
   }catch{}
 }
-function playSuccess(){playTone(1000,1450);playTone(1550,1900,.12);}
-function playError(){playTone(480,300);playTone(350,210,.17);}
+function playTone(freq, endFreq, offset=0, wave='sine', duration=.14, peak=.95) {
+  try{
+    unlockAudio();if(!audioCtx||!audioMaster)return;
+    const start=audioCtx.currentTime+offset,osc=audioCtx.createOscillator(),gain=audioCtx.createGain();
+    osc.type=wave;
+    osc.frequency.setValueAtTime(freq,start);
+    osc.frequency.exponentialRampToValueAtTime(endFreq,start+duration);
+    gain.gain.setValueAtTime(.0001,start);
+    gain.gain.exponentialRampToValueAtTime(peak,start+.006);
+    gain.gain.exponentialRampToValueAtTime(.0001,start+duration);
+    osc.connect(gain);gain.connect(audioMaster);osc.start(start);osc.stop(start+duration+.01);
+  }catch{}
+}
+function playSuccess(){
+  playTone(1050,1450,0,'sine',.105,.95);
+  playTone(1480,2050,.12,'sine',.16,.95);
+}
+function playError(){
+  playTone(520,390,0,'sawtooth',.15,.95);
+  playTone(360,235,.17,'sawtooth',.22,.95);
+}
 
 function openCamera(mode, callback) {
-  closeCamera();scanMode=mode;scanCallback=callback;scanLocked=false;lastCode='';
-  const el=document.createElement('section');el.className='camera-overlay';el.innerHTML=`<header class="camera-header"><button id="camera-close" class="back-button">‹</button><div><b>${mode==='label'?'SCANNER CONSOLIDATION NO.':'SCANNER COLIS'}</b><small>${mode==='label'?'Cadre l’étiquette du gaylord':'Chaque code est ajouté au gaylord actif'}</small></div><span class="toolbar-space"></span></header><div class="camera-video"><video id="camera-video" autoplay muted playsinline></video><div id="camera-message" class="camera-message">Démarrage de la caméra…</div><button id="torch-button" class="torch-button" aria-label="Allumer la torche">☼</button></div><div class="camera-hint">QR code et Code 128 · Saisie manuelle disponible sur l’écran précédent</div>`;document.body.append(el);
+  closeCamera();unlockAudio();scanMode=mode;scanCallback=callback;scanLocked=false;lastCode='';
+  const el=document.createElement('section');el.className='camera-overlay';el.innerHTML=`<header class="camera-header"><button id="camera-close" class="back-button">‹</button><div><b>${mode==='label'?'SCANNER CONSOLIDATION NO.':'SCANNER COLIS'}</b><small>${mode==='label'?'Cadre l’étiquette du gaylord':'Chaque code est ajouté au gaylord actif'}</small></div><span class="toolbar-space"></span></header><div class="camera-video"><video id="camera-video" autoplay muted playsinline></video><div id="camera-message" class="camera-message">Démarrage de la caméra…</div><button id="torch-button" class="torch-button" aria-label="Allumer la torche">☼</button></div><div class="camera-hint">QR code et Code 128 <button id="sound-test" class="sound-test">♪ Tester le son</button></div>`;document.body.append(el);
+  el.querySelector('#sound-test').addEventListener('click',playSuccess);
   el.querySelector('#camera-close').addEventListener('click',closeCamera);
   let torch=false;
   el.querySelector('#torch-button').addEventListener('click',async e=>{torch=!torch;e.currentTarget.classList.toggle('active',torch);e.currentTarget.setAttribute('aria-label',torch?'Éteindre la torche':'Allumer la torche');try{await scannerControls?.switchTorch?.(torch);}catch{}});
@@ -198,7 +232,7 @@ function openCamera(mode, callback) {
   scanReader=new BrowserMultiFormatReader(hints,{delayBetweenScanAttempts:180,delayBetweenScanSuccess:350});
   scanReader.decodeFromConstraints({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}},el.querySelector('video'),(result,error)=>{
     if(result){clearTimeout(scanReleaseTimer);scanReleaseTimer=null;const code=result.getText();
-      if(mode==='label'){const cb=scanCallback;cb?.(code);closeCamera();return;}
+      if(mode==='label'){playSuccess();const cb=scanCallback;cb?.(code);closeCamera();return;}
       if(!scanLocked||code!==lastCode){scanLocked=true;lastCode=code;const session=getActive(),gaylord=getActiveGaylord();if(session&&gaylord)addParcel(session,gaylord,code);}
     }else if(scanLocked&&!scanReleaseTimer){scanReleaseTimer=setTimeout(()=>{scanLocked=false;lastCode='';scanReleaseTimer=null;},450);}
   }).then(c=>{scannerControls=c;const msg=document.querySelector('#camera-message');if(msg)msg.classList.add('hidden');}).catch(err=>{const msg=document.querySelector('#camera-message');if(msg)msg.textContent=err?.name==='NotAllowedError'?'Autorise l’accès à la caméra dans les réglages du navigateur.':'Caméra indisponible. Ferme le scanner et saisis le numéro manuellement.';});
